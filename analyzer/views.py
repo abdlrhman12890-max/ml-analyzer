@@ -1,9 +1,15 @@
 from django.shortcuts import render
-import pandas as pd
-import numpy as np
+from django.http import HttpResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from django.views.decorators.csrf import csrf_exempt
+
+import pandas as pd
+import numpy as np
+import json
+import io
 
 from sklearn.ensemble import (
     RandomForestClassifier, RandomForestRegressor,
@@ -27,9 +33,26 @@ from sklearn.metrics import (
     confusion_matrix, roc_curve, auc, r2_score
 )
 
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+from reportlab.lib.units import cm
+from reportlab.graphics.shapes import Drawing, Rect, String, Line
 
-@csrf_exempt
+
+# ============================================================
+# Dashboard View
+# ============================================================
+def dashboard(request):
+    return render(request, 'dashboard/index.html')
+
+
+# ============================================================
+# Analyze Dataset Endpoint
+# ============================================================
 @api_view(['POST'])
+@csrf_exempt
 def analyze_dataset(request):
     try:
         file = request.FILES.get('file')
@@ -230,18 +253,7 @@ def analyze_dataset(request):
 # ============================================================
 # PDF Helpers
 # ============================================================
-from reportlab.lib.pagesizes import A4
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
-from reportlab.lib.units import cm
-from reportlab.graphics.shapes import Drawing, Rect, String, Line
-from django.http import HttpResponse
-import json, io
-
-
 def _bar_chart(all_scores, best_model, score_key='final_score', bg='#f8fafc'):
-    """رسمة بار شارت عامة — بتشتغل لأي score_key"""
     names  = list(all_scores.keys())
     values = [float(all_scores[m].get(score_key, 0) or 0) for m in names]
 
@@ -368,7 +380,7 @@ def _roc_chart(roc_data):
 # PDF Report Endpoint
 # ============================================================
 @csrf_exempt
-@api_view(['POST'])
+@require_POST
 def generate_report(request):
     try:
         data = json.loads(request.body)
@@ -581,4 +593,4 @@ def generate_report(request):
         return resp
 
     except Exception as e:
-        return Response({'error': str(e)}, status=500)
+        return HttpResponse(f'{{"error": "{str(e)}"}}', content_type='application/json', status=500)

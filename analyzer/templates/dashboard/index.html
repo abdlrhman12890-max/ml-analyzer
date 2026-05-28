@@ -1,0 +1,201 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart ML Dataset Analyzer</title>
+    <link href="{% static 'css/main.css' %}" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:wght@400;500&display=swap" rel="stylesheet">
+  </head>
+  <body>
+
+    <!-- Nav -->
+    <nav>
+      <span class="nav-logo">🧠 ML Analyzer</span>
+      <button class="btn-logout" onclick="showToast('Logged out successfully')">Logout</button>
+    </nav>
+
+    <!-- Page -->
+    <div class="page">
+
+      <!-- Hero -->
+      <div class="hero">
+        <h1>Smart ML Dataset Analyzer</h1>
+        <p>Automate Your Machine Learning Workflow</p>
+      </div>
+
+      <!-- Upload section -->
+      <div class="card" style="animation-delay:0s">
+        <div class="section-title">
+          <span class="num">1.</span> Upload Your Dataset
+          <hr>
+        </div>
+
+        <div class="upload-zone" id="uploadZone"
+          ondragover="handleDragOver(event)"
+          ondragleave="handleDragLeave(event)"
+          ondrop="handleDrop(event)">
+          <input type="file" id="fileInput" accept=".csv" onchange="handleFileSelect(event)">
+          <div class="csv-icon">CSV</div>
+          <div class="upload-hint">
+            Drag &amp; Drop your <strong>.csv</strong> file here &nbsp;·&nbsp; or click to browse
+          </div>
+          <div style="font-size:12px; color:#94a3b8;">Only CSV files are accepted</div>
+        </div>
+
+        <!-- File selected status -->
+        <div class="file-status" id="fileStatus">
+          <span>📄</span>
+          <span class="fname" id="fileName">-</span>
+          <span id="fileSize" style="color:#6b7fa8; font-size:12px;"></span>
+          <button class="remove-btn" onclick="removeFile()" title="Remove file">✕</button>
+        </div>
+
+        <!-- Progress -->
+        <div class="progress-wrap" id="progressWrap">
+          <div class="progress-label">
+            <span>Uploading...</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" id="progressBar"></div>
+          </div>
+        </div>
+
+        <button class="btn-upload" id="uploadBtn" onclick="startUpload()">Upload Dataset</button>
+      </div>
+
+      <!-- Info row -->
+      <div class="info-row">
+        <div class="info-card">
+          <div class="info-card-title">Data Overview</div>
+          <ul class="info-list">
+            <li>Rows: 891</li>
+            <li>Missing Values: 12%</li>
+            <li>Target Column: <em>Survived</em></li>
+          </ul>
+        </div>
+
+        <div class="info-card model-card">
+          <div class="info-card-title">Best Model Selected</div>
+          <div class="model-icon">🌳</div>
+          <div class="model-name">Random Forest Classifier</div>
+          <div class="accuracy-badge">Accuracy : 87.5%</div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-card-title">Preprocessing Steps</div>
+          <ul class="info-list">
+            <li>Missing Value Imputation</li>
+            <li>Encoding Categorical Data</li>
+            <li>Feature Scaling</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Analysis Results -->
+      <div class="section-header">Analysis Results</div>
+
+      <div class="charts-row">
+        <!-- Feature Importance -->
+        <div class="chart-card" style="animation-delay:0.12s">
+          <div class="chart-title">Feature Importance</div>
+          <div class="feat-bars">
+            <div class="feat-bar-row">
+              <div class="feat-bar-bg"><div class="feat-bar-fill top-bar" data-w="85%"></div></div>
+            </div>
+            <div class="feat-bar-row">
+              <div class="feat-label">Age</div>
+              <div class="feat-bar-bg"><div class="feat-bar-fill bar-age" data-w="72%"></div></div>
+            </div>
+            <div class="feat-bar-row">
+              <div class="feat-label">Fare</div>
+              <div class="feat-bar-bg"><div class="feat-bar-fill bar-fare" data-w="48%"></div></div>
+            </div>
+            <div class="feat-bar-row">
+              <div class="feat-label">Pclass</div>
+              <div class="feat-bar-bg"><div class="feat-bar-fill bar-pclass" data-w="35%"></div></div>
+            </div>
+            <div class="feat-bar-row">
+              <div class="feat-label">Gender</div>
+              <div class="feat-bar-bg"><div class="feat-bar-fill bar-gender" data-w="25%"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ROC Curve -->
+        <div class="chart-card" style="animation-delay:0.18s">
+          <div class="chart-title">ROC Curve</div>
+          <svg class="roc-svg" viewBox="0 0 200 140" fill="none">
+            <line x1="30" y1="10" x2="30" y2="120" stroke="#e2e8f0" stroke-width="1"/>
+            <line x1="30" y1="120" x2="190" y2="120" stroke="#e2e8f0" stroke-width="1"/>
+            <line x1="30" y1="10" x2="190" y2="120" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>
+            <path d="M30,120 C60,55 95,18 190,10" stroke="#ef4444" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+            <rect x="108" y="70" width="72" height="24" rx="6" fill="#2563eb"/>
+            <text x="144" y="86" text-anchor="middle" fill="white" font-family="Sora,sans-serif" font-weight="700" font-size="11">AUC: 0.88</text>
+            <text x="110" y="136" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-family="DM Sans,sans-serif">False Positive Rate</text>
+            <text x="16" y="65" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-family="DM Sans,sans-serif" transform="rotate(-90 16 65)">True Positive Rate</text>
+            <text x="30" y="131" text-anchor="middle" fill="#94a3b8" font-size="7.5">0</text>
+            <text x="75" y="131" text-anchor="middle" fill="#94a3b8" font-size="7.5">0.25</text>
+            <text x="130" y="131" text-anchor="middle" fill="#94a3b8" font-size="7.5">0.5</text>
+            <text x="190" y="131" text-anchor="middle" fill="#94a3b8" font-size="7.5">1.0</text>
+          </svg>
+        </div>
+
+        <!-- Confusion Matrix -->
+        <div class="chart-card" style="animation-delay:0.24s">
+          <div class="chart-title">Confusion Matrix</div>
+          <div class="cm-grid">
+            <div></div>
+            <div class="cm-cl">☐</div>
+            <div class="cm-cl">☑</div>
+
+            <div class="cm-rl">☐</div>
+            <div class="cm-cell cm-tp">72</div>
+            <div class="cm-cell cm-fp">15</div>
+
+            <div class="cm-rl">☐</div>
+            <div class="cm-cell cm-fn">8</div>
+            <div class="cm-cell cm-tn">54</div>
+
+            <div></div>
+            <div class="cm-cl" style="font-size:12px;color:#94a3b8;padding-top:4px">☐</div>
+            <div class="cm-cl" style="font-size:12px;color:#94a3b8;padding-top:4px">☑</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Download -->
+      <div class="card" style="animation-delay:0.3s">
+        <div class="section-title">Download Report <hr></div>
+        <div class="download-body">
+          <div class="pdf-icon">
+            <div class="pdf-doc">
+              <div class="pdf-line"></div>
+              <div class="pdf-line short"></div>
+              <div class="pdf-line"></div>
+              <div class="pdf-line short"></div>
+            </div>
+            <div class="pdf-badge">PDF</div>
+          </div>
+          <div>
+            <div class="download-text">Your analysis report is ready!</div>
+            <button class="btn-download">Download Report</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" id="toast">
+      <span class="tick">✓</span>
+      <span id="toastMsg"></span>
+    </div>
+
+    {% csrf_token %}
+    <script src="{% static 'js/main.js' %}"></script>
+
+  </body>
+</html>
