@@ -10,6 +10,12 @@ import pandas as pd
 import numpy as np
 import json
 import io
+import tempfile, os
+import requests as http_requests
+import subprocess
+import sys
+import shutil
+import venv
 
 from sklearn.ensemble import (
     RandomForestClassifier, RandomForestRegressor,
@@ -42,6 +48,145 @@ from reportlab.graphics.shapes import Drawing, Rect, String, Line
 
 
 # ============================================================
+# Global Context
+# ============================================================
+_analysis_context = {}
+
+
+# ============================================================
+# Persistent VENV — بيتعمل مرة واحدة وبيفضل للأبد
+# ============================================================
+# المسار الثابت للـ venv على الجهاز
+_VENV_DIR = os.path.join(os.path.expanduser('~'), '.ml_analyzer_venv')
+
+# المكتبات الأساسية اللي بتتثبت مرة واحدة
+_BASE_LIBS = [
+    'pandas', 'numpy', 'scikit-learn',
+    'matplotlib', 'seaborn',
+    'xgboost', 'lightgbm', 'catboost',
+]
+
+def _get_venv_python():
+    """يرجع الـ path بتاع python في الـ persistent venv"""
+    if sys.platform == 'win32':
+        return os.path.join(_VENV_DIR, 'Scripts', 'python.exe')
+    return os.path.join(_VENV_DIR, 'bin', 'python')
+
+def _get_venv_pip():
+    """يرجع الـ path بتاع pip في الـ persistent venv"""
+    if sys.platform == 'win32':
+        return os.path.join(_VENV_DIR, 'Scripts', 'pip.exe')
+    return os.path.join(_VENV_DIR, 'bin', 'pip')
+
+def _is_venv_ready():
+    """بيتحقق إن الـ venv موجود وفيه python"""
+    return os.path.exists(_get_venv_python())
+
+def _setup_venv():
+    """
+    بيعمل الـ venv لو مش موجود ويثبت الـ base libs.
+    بيتنفذ مرة واحدة بس في عمر التطبيق.
+    """
+    if _is_venv_ready():
+        return True, "Venv already exists"
+
+    try:
+        # عمل الـ venv
+        venv.create(_VENV_DIR, with_pip=True)
+
+        pip = _get_venv_pip()
+
+        # أول حاجة: upgrade pip نفسه
+        subprocess.run(
+            [pip, 'install', '--quiet', '--upgrade', 'pip'],
+            capture_output=True, timeout=120,
+            encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
+            errors='replace'
+        )
+
+        # تثبيت الـ base libs
+        result = subprocess.run(
+            [pip, 'install', '--quiet'] + _BASE_LIBS,
+            capture_output=True, timeout=600,
+            encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
+            errors='replace'
+        )
+
+        if result.returncode != 0:
+            return False, result.stderr[:500]
+
+        return True, "Venv created successfully"
+
+    except Exception as e:
+        return False, str(e)
+
+def _install_extra_libs(libs: list):
+    """
+    بيثبت مكتبات إضافية في الـ persistent venv.
+    بيتحقق الأول إن المكتبة مش متثبتة قبل كده.
+    """
+    if not libs:
+        return True, ""
+
+    pip = _get_venv_pip()
+    python = _get_venv_python()
+
+    # بيتحقق من المكتبات اللي محتاج تثبيتها فعلاً
+    libs_to_install = []
+    for lib in libs:
+        check = subprocess.run(
+            [python, '-c', f'import {lib.split("[")[0].replace("-","_")}'],
+            capture_output=True, timeout=10
+        )
+        if check.returncode != 0:
+            libs_to_install.append(lib)
+
+    if not libs_to_install:
+        return True, ""  # كل حاجة متثبتة
+
+    result = subprocess.run(
+        [pip, 'install', '--quiet'] + libs_to_install,
+        capture_output=True, timeout=300,
+        encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
+        errors='replace'
+    )
+    if result.returncode != 0:
+        return False, result.stderr[:500]
+
+    return True, f"Installed: {', '.join(libs_to_install)}"
+
+def _extract_imports(code: str) -> list:
+    """
+    بيستخرج أسماء المكتبات من الكود اللي الـ user بعته.
+    مثلاً: 'from catboost import ...' → ['catboost']
+    """
+    import re
+    libs = set()
+    # import X or import X as Y
+    for m in re.findall(r'^import\s+([\w]+)', code, re.MULTILINE):
+        libs.add(m)
+    # from X import ...
+    for m in re.findall(r'^from\s+([\w]+)', code, re.MULTILINE):
+        libs.add(m)
+
+    # فلترة المكتبات الـ built-in اللي مش محتاج نثبتها
+    builtin = {
+        'os', 'sys', 'io', 'json', 're', 'math', 'time', 'datetime',
+        'collections', 'itertools', 'functools', 'pathlib', 'typing',
+        'warnings', 'random', 'copy', 'abc', 'enum', 'dataclasses',
+        'string', 'struct', 'threading', 'subprocess', 'shutil',
+        'tempfile', 'logging', 'unittest', 'pickle', 'csv', 'hashlib',
+        'base64', 'urllib', 'http', 'socket', 'ssl', 'email',
+        # المكتبات الأساسية اللي في الـ venv
+        'pandas', 'numpy', 'sklearn', 'matplotlib', 'seaborn',
+        'xgboost', 'lightgbm', 'catboost',
+        # حاجات تانية شائعة
+        'pd', 'np', 'plt', 'sns',
+    }
+    return [lib for lib in libs if lib not in builtin]
+
+
+# ============================================================
 # Dashboard View
 # ============================================================
 def dashboard(request):
@@ -52,7 +197,6 @@ def dashboard(request):
 # Analyze Dataset Endpoint
 # ============================================================
 @api_view(['POST'])
-@csrf_exempt
 def analyze_dataset(request):
     try:
         file = request.FILES.get('file')
@@ -60,6 +204,16 @@ def analyze_dataset(request):
             return Response({'error': 'مفيش ملف اتبعت'}, status=400)
 
         df = pd.read_csv(file)
+
+        _dataset_tmp = tempfile.NamedTemporaryFile(
+            mode='w', suffix='.csv', delete=False, encoding='utf-8'
+        )
+        df.to_csv(_dataset_tmp.name, index=False)
+        _dataset_tmp.close()
+        _analysis_context['dataset_path'] = _dataset_tmp.name
+        _analysis_context['columns_list'] = df.columns.tolist()
+        _analysis_context['chat_outputs'] = []
+
         rows, cols = df.shape
         missing_percent = round((df.isnull().sum().sum() / (rows * cols)) * 100, 1)
         target_col = df.columns[-1]
@@ -218,6 +372,17 @@ def analyze_dataset(request):
 
         best_scores = all_scores.get(best_model_name, {})
 
+        _analysis_context.update({
+            'rows': rows, 'columns': cols,
+            'missing_percent': missing_percent,
+            'target_column': target_col,
+            'best_model': best_model_name,
+            'accuracy': best_scores.get('accuracy'),
+            'r2_score': best_scores.get('r2'),
+            'problem_type': 'classification' if is_classification else 'regression',
+            'feature_importance': feature_importance,
+        })
+
         return Response({
             'rows': rows, 'columns': cols,
             'missing_percent': missing_percent,
@@ -233,7 +398,7 @@ def analyze_dataset(request):
             'all_models_scores': all_scores,
             'preprocessing': [
                 'Missing Value Imputation (Mean for numbers / Mode for text)',
-                f'Outlier Removal using IQR Method — removed {outliers_removed} rows',
+                f'Outlier Removal using IQR Method -- removed {outliers_removed} rows',
                 f'High Cardinality Encoding: Target Encoding for {len(high_card_cols)} columns',
                 f'Low Cardinality Encoding: Label Encoding for {len(low_card_cols)} columns',
                 f'Feature Engineering: {len(new_features)} new features created (Multiply + Ratio)',
@@ -410,7 +575,6 @@ def generate_report(request):
 
         story = []
 
-        # ── Header ──────────────────────────────────────────────
         story += [
             Paragraph("Smart ML Dataset Analyzer", title_s),
             Paragraph("Automated Machine Learning Report", label_s),
@@ -418,7 +582,6 @@ def generate_report(request):
             Spacer(1, 0.4*cm),
         ]
 
-        # ── 1. Dataset Overview ──────────────────────────────────
         story.append(Paragraph("1. Dataset Overview", head_s))
         ov = Table([
             ['Metric', 'Value'],
@@ -444,13 +607,11 @@ def generate_report(request):
         ]))
         story += [ov, Spacer(1, 0.4*cm)]
 
-        # ── 2. Preprocessing ────────────────────────────────────
         story.append(Paragraph("2. Preprocessing Steps", head_s))
         for i, step in enumerate(data.get('preprocessing', []), 1):
             story.append(Paragraph(f"  {i}. {step}", normal_s))
         story.append(Spacer(1, 0.3*cm))
 
-        # ── 3. Models Comparison Table ───────────────────────────
         story.append(Paragraph("3. Models Comparison", head_s))
         if all_scores:
             if problem_type == 'classification':
@@ -459,14 +620,14 @@ def generate_report(request):
                 for name, sc in all_scores.items():
                     tbl.append([name, str(sc.get('accuracy','N/A')),
                                 str(sc.get('f1','N/A')), str(sc.get('final_score','N/A')),
-                                '★ BEST' if name==best_model else ''])
+                                '* BEST' if name==best_model else ''])
             else:
-                tbl = [['Model','R² Score %','Final Score %','Status']]
+                tbl = [['Model','R2 Score %','Final Score %','Status']]
                 cw  = [6*cm, 4*cm, 4*cm, 3*cm]
                 for name, sc in all_scores.items():
                     tbl.append([name, str(sc.get('r2','N/A')),
                                 str(sc.get('final_score','N/A')),
-                                '★ BEST' if name==best_model else ''])
+                                '* BEST' if name==best_model else ''])
 
             best_idx = list(all_scores.keys()).index(best_model)+1 \
                        if best_model in all_scores else -1
@@ -492,19 +653,16 @@ def generate_report(request):
             story.append(mt)
         story.append(Spacer(1, 0.4*cm))
 
-        # ── 4. Final Score Bar Chart ─────────────────────────────
         story.append(Paragraph("4. Models Score Chart", head_s))
         if all_scores:
             story.append(_bar_chart(all_scores, best_model, 'final_score', '#f8fafc'))
         story.append(Spacer(1, 0.3*cm))
 
-        # ── 5. F1 Score Chart (Classification فقط) ──────────────
         if problem_type == 'classification' and all_scores:
             story.append(Paragraph("5. F1 Score Comparison Chart", head_s))
             story.append(_bar_chart(all_scores, best_model, 'f1', '#f0fdf4'))
             story.append(Spacer(1, 0.3*cm))
 
-        # ── 6. Best Model Details ────────────────────────────────
         story.append(Paragraph("6. Best Model Details", head_s))
         story.append(Paragraph(f"Selected Model: <b>{best_model}</b>", normal_s))
         story.append(Paragraph("Selection Criteria: 70% F1 Score + 30% Accuracy", normal_s))
@@ -513,11 +671,10 @@ def generate_report(request):
             story.append(Paragraph(f"F1 Score: <b>{best_scores.get('f1','N/A')}%</b>", normal_s))
             story.append(Paragraph(f"Final Score: <b>{best_scores.get('final_score','N/A')}%</b>", normal_s))
         else:
-            story.append(Paragraph(f"R² Score: <b>{best_scores.get('r2','N/A')}%</b>", normal_s))
+            story.append(Paragraph(f"R2 Score: <b>{best_scores.get('r2','N/A')}%</b>", normal_s))
             story.append(Paragraph(f"Final Score: <b>{best_scores.get('final_score','N/A')}%</b>", normal_s))
         story.append(Spacer(1, 0.3*cm))
 
-        # ── 7. Feature Importance ────────────────────────────────
         story.append(Paragraph("7. Top 5 Feature Importance", head_s))
         fi = data.get('feature_importance', [])
         if fi:
@@ -541,7 +698,6 @@ def generate_report(request):
             story.append(_feat_chart(fi))
             story.append(Spacer(1, 0.3*cm))
 
-        # ── 8. Confusion Matrix ──────────────────────────────────
         cm_data = data.get('confusion_matrix')
         if cm_data:
             story.append(Paragraph("8. Confusion Matrix", head_s))
@@ -569,17 +725,48 @@ def generate_report(request):
             ]))
             story += [cmt, Spacer(1, 0.3*cm)]
 
-        # ── 9. ROC Curve ─────────────────────────────────────────
         roc_data = data.get('roc_curve')
         if roc_data:
             story.append(Paragraph("9. ROC Curve", head_s))
             auc_val   = roc_data.get('auc', 0)
             auc_label = 'Excellent' if auc_val >= 0.9 else 'Good' if auc_val >= 0.7 else 'Fair'
             story.append(Paragraph(
-                f"AUC Score: <b>{auc_val}</b> — <b>{auc_label}</b>", normal_s))
+                f"AUC Score: <b>{auc_val}</b> - <b>{auc_label}</b>", normal_s))
             story += [Spacer(1, 0.2*cm), _roc_chart(roc_data), Spacer(1, 0.3*cm)]
 
-        # ── Footer ───────────────────────────────────────────────
+        chat_outputs = data.get('chat_outputs', [])
+        if chat_outputs:
+            story.append(Paragraph("10. AI Chat - Code Execution Summary", head_s))
+            for i, item in enumerate(chat_outputs, 1):
+                story.append(Paragraph(f"<b>Execution #{i}</b>", normal_s))
+                code_tbl = Table([[item.get('code', '')]], colWidths=[16*cm])
+                code_tbl.setStyle(TableStyle([
+                    ('BACKGROUND',    (0,0),(-1,-1), colors.HexColor('#0f172a')),
+                    ('TEXTCOLOR',     (0,0),(-1,-1), colors.HexColor('#e2e8f0')),
+                    ('FONTNAME',      (0,0),(-1,-1), 'Courier'),
+                    ('FONTSIZE',      (0,0),(-1,-1), 8),
+                    ('LEADING',       (0,0),(-1,-1), 12),
+                    ('TOPPADDING',    (0,0),(-1,-1), 8),
+                    ('BOTTOMPADDING', (0,0),(-1,-1), 8),
+                    ('LEFTPADDING',   (0,0),(-1,-1), 10),
+                ]))
+                story.append(code_tbl)
+                story.append(Spacer(1, 0.15*cm))
+                out_tbl = Table([[f"Output:\n{item.get('output', '')}"]],
+                                colWidths=[16*cm])
+                out_tbl.setStyle(TableStyle([
+                    ('BACKGROUND',    (0,0),(-1,-1), colors.HexColor('#052e16')),
+                    ('TEXTCOLOR',     (0,0),(-1,-1), colors.HexColor('#4ade80')),
+                    ('FONTNAME',      (0,0),(-1,-1), 'Courier'),
+                    ('FONTSIZE',      (0,0),(-1,-1), 8),
+                    ('LEADING',       (0,0),(-1,-1), 12),
+                    ('TOPPADDING',    (0,0),(-1,-1), 8),
+                    ('BOTTOMPADDING', (0,0),(-1,-1), 8),
+                    ('LEFTPADDING',   (0,0),(-1,-1), 10),
+                ]))
+                story.append(out_tbl)
+                story.append(Spacer(1, 0.3*cm))
+
         story += [
             HRFlowable(width="100%", thickness=1, color=colors.HexColor('#e2e8f0')),
             Spacer(1, 0.2*cm),
@@ -593,4 +780,161 @@ def generate_report(request):
         return resp
 
     except Exception as e:
-        return HttpResponse(f'{{"error": "{str(e)}"}}', content_type='application/json', status=500)
+        return HttpResponse(f'{{"error": "{str(e)}"}}',
+                            content_type='application/json', status=500)
+
+
+# ============================================================
+# AI Chat Endpoint
+# ============================================================
+@api_view(['POST'])
+def chat(request):
+    try:
+        body     = json.loads(request.body)
+        user_msg = body.get('message', '')
+        history  = body.get('history', [])
+        analysis = body.get('analysis', {})
+
+        if analysis:
+            _analysis_context.update(analysis)
+
+        ctx = _analysis_context
+        system_prompt = f"""You are an AI assistant specialized in data analysis and Machine Learning.
+You have the following context about the dataset:
+- Rows: {ctx.get('rows', 'N/A')}
+- Columns: {ctx.get('columns', 'N/A')}
+- Target column: {ctx.get('target_column', 'N/A')}
+- Problem type: {ctx.get('problem_type', 'N/A')}
+- Best model: {ctx.get('best_model', 'N/A')}
+- Score: {ctx.get('accuracy') or ctx.get('r2_score', 'N/A')}%
+- Top features: {ctx.get('feature_importance', [])}
+
+If the user asks for Python code, write the complete code in a code block like this:
+```python
+# code here
+```
+The code will be executed automatically on the dataset.
+Available libraries (pre-installed, no need to pip install):
+pandas, numpy, scikit-learn, matplotlib, seaborn, xgboost, lightgbm, catboost.
+If you need any other library, just import it normally and it will be installed automatically."""
+
+        messages = [{'role': 'system', 'content': system_prompt}]
+        for h in history[-10:]:
+            messages.append({'role': h['role'], 'content': h['content']})
+        messages.append({'role': 'user', 'content': user_msg})
+
+        resp = http_requests.post(
+            'http://localhost:11434/api/chat',
+            json={
+                'model': 'qwen3-coder:latest',
+                'messages': messages,
+                'stream': False,
+                'options': {'temperature': 0.3}
+            },
+            timeout=250
+        )
+        resp.raise_for_status()
+        ai_reply = resp.json()['message']['content']
+        return Response({'reply': ai_reply})
+
+    except Exception as e:
+        return Response({'error': str(e)}, status=500)
+
+
+# ============================================================
+# Code Executor Endpoint — Persistent VENV
+# ============================================================
+@api_view(['POST'])
+def execute_code(request):
+    tmp_file_path = None
+    try:
+        body         = json.loads(request.body)
+        code         = body.get('code', '')
+        dataset_path = _analysis_context.get('dataset_path', '')
+
+        # -- 1. تأكد إن الـ persistent venv موجود ---------------
+        # لو مش موجود: بيتعمل مرة واحدة وبيفضل للأبد
+        # لو موجود: بنعدي عليه على طول
+        if not _is_venv_ready():
+            ok, msg = _setup_venv()
+            if not ok:
+                return Response({
+                    'output': '',
+                    'error': f'Failed to create environment:\n{msg}',
+                    'success': False
+                })
+
+        python_path = _get_venv_python()
+
+        # -- 2. استخراج وتثبيت أي مكتبات جديدة في الكود --------
+        # بيبص على الـ imports في الكود ويثبت اللي مش موجود
+        extra_libs = _extract_imports(code)
+        if extra_libs:
+            ok, msg = _install_extra_libs(extra_libs)
+            # مش بنوقف التنفيذ لو فشل — Python هيطلع error واضح
+
+        # -- 3. كتابة الكود في tmp file -------------------------
+        full_code = f"""# -*- coding: utf-8 -*-
+import pandas as pd
+import numpy as np
+import warnings
+warnings.filterwarnings('ignore')
+
+DATASET_PATH = r"{dataset_path}"
+try:
+    df = pd.read_csv(DATASET_PATH)
+    print(f"[OK] Dataset loaded: {{df.shape[0]}} rows x {{df.shape[1]}} cols")
+except Exception as e:
+    print(f"[WARN] Dataset not found: {{e}}")
+    df = None
+
+{code}
+"""
+        tmp_fd, tmp_file_path = tempfile.mkstemp(suffix='.py')
+        with os.fdopen(tmp_fd, 'w', encoding='utf-8') as f:
+            f.write(full_code)
+
+        # -- 4. تنفيذ الكود -------------------------------------
+        env = os.environ.copy()
+        env['PYTHONIOENCODING'] = 'utf-8'
+        env['PYTHONUTF8']       = '1'
+
+        result = subprocess.run(
+            [python_path, tmp_file_path],
+            capture_output=True,
+            timeout=300,   # 5 دقايق كافية لأن مفيش pip install هنا
+            encoding='utf-8',
+            errors='replace',
+            env=env
+        )
+
+        output  = result.stdout.strip()
+        error   = result.stderr.strip()
+        success = result.returncode == 0
+
+        # -- 5. تنظيف الـ tmp file فقط (الـ venv بيفضل) --------
+        if tmp_file_path and os.path.exists(tmp_file_path):
+            os.unlink(tmp_file_path)
+
+        # -- 6. حفظ الـ output في الـ context للـ PDF ----------
+        if success and output:
+            if 'chat_outputs' not in _analysis_context:
+                _analysis_context['chat_outputs'] = []
+            _analysis_context['chat_outputs'].append({
+                'code':   code[:300] + ('...' if len(code) > 300 else ''),
+                'output': output[:500],
+            })
+
+        return Response({'output': output, 'error': error, 'success': success})
+
+    except subprocess.TimeoutExpired:
+        if tmp_file_path and os.path.exists(tmp_file_path):
+            os.unlink(tmp_file_path)
+        return Response({
+            'error': 'Timeout: code took more than 5 minutes',
+            'success': False
+        }, status=408)
+    except Exception as e:
+        if tmp_file_path and os.path.exists(tmp_file_path):
+            os.unlink(tmp_file_path)
+        return Response({'error': str(e), 'success': False}, status=500)
