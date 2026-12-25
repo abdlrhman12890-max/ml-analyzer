@@ -25,14 +25,21 @@ The frontend is vanilla HTML, CSS and JS under `analyzer/templates` and `analyze
 
 ## Running it locally
 
-Requires Python 3.10 or newer (3.12 or 3.13 is the safest choice for prebuilt pandas and NumPy wheels) and a virtualenv named `venv` in the project root. `run.bat` assumes that virtualenv already exists:
+Requires Python 3.10 or newer (3.12 or 3.13 is the safest choice for prebuilt pandas and NumPy wheels).
 
-```bat
+**Windows:** install Python 3.12 or 3.13 from python.org with "Add python.exe to PATH" ticked, then double-click `run.bat`. On the first run it creates a virtualenv named `venv`, installs `requirements.txt`, applies migrations, starts the server and opens http://127.0.0.1:8000/. Later runs start in seconds. The first run needs internet and a few minutes.
+
+**Linux / macOS:** `chmod +x run.sh && ./run.sh` does the same thing.
+
+If you would rather do it by hand, the same steps are:
+
+```bash
 python -m venv venv
-run.bat
+source venv/bin/activate      # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+python manage.py migrate
+python manage.py runserver
 ```
-
-`run.bat` activates the venv, installs `requirements.txt`, applies migrations and starts the Django development server at http://127.0.0.1:8000.
 
 On macOS or Linux, the same steps by hand:
 
