@@ -5,6 +5,10 @@
 set -u
 cd "$(dirname "$0")"
 
+# The chat's "Run" button executes Python on this computer, so it is off by
+# default. To allow it for this session, uncomment the next line:
+# export ML_ANALYZER_ENABLE_CODE_EXEC=1
+
 PY="${PYTHON:-python3}"
 if ! command -v "$PY" >/dev/null 2>&1; then
     echo "Python 3 is not installed. Install python3 (and python3-venv) and run this again."
