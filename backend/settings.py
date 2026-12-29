@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -120,4 +121,28 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
-CORS_ALLOW_ALL_ORIGINS = True
+# Only this app's own pages may call the API from a browser. With "*" any
+# website the user visits could talk to the local server, including the code
+# executor. If you run the app on another port, add that origin here.
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGINS = [
+    'http://127.0.0.1:8000',
+    'http://localhost:8000',
+]
+
+
+# ============================================================
+# Code execution ("Run" button) — off unless the user opts in
+# ============================================================
+# It runs Python on the user's own computer, so it stays off by default. Turn it
+# on for a session with:  set ML_ANALYZER_ENABLE_CODE_EXEC=1   (Windows)
+#                         export ML_ANALYZER_ENABLE_CODE_EXEC=1 (macOS/Linux)
+ML_EXECUTOR_ENABLED = os.environ.get(
+    'ML_ANALYZER_ENABLE_CODE_EXEC', ''
+).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+# How long one snippet may run. It is a data helper, not a job runner.
+ML_EXECUTOR_TIMEOUT_SECONDS = 20
+
+# The origins the executor will answer to. Keep in step with CORS_ALLOWED_ORIGINS.
+ML_EXECUTOR_ALLOWED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
