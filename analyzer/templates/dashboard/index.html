@@ -6,6 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Smart ML Dataset Analyzer</title>
     <link href="{% static 'css/main.css' %}" rel="stylesheet">
+    <meta name="exec-enabled" content="{{ exec_enabled|yesno:'1,0' }}">
+    <meta name="exec-token" content="{{ exec_token }}">
+    <meta name="exec-timeout" content="{{ exec_timeout }}">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:wght@400;500&display=swap" rel="stylesheet">
   </head>
   <body>
@@ -310,6 +313,15 @@
       .chat-send-btn:hover  { background: #1d4ed8; }
       .chat-send-btn:active { transform: scale(0.93); }
       .chat-send-btn svg { width: 15px; height: 15px; fill: white; }
+
+      /* Code execution notice */
+      .exec-notice {
+        font-family: 'DM Sans', sans-serif;
+        font-size: 11px; line-height: 1.5;
+        padding: 8px 12px; border-bottom: 1px solid #e2e8f0;
+      }
+      .exec-notice-on  { background: #fffbeb; color: #92400e; }
+      .exec-notice-off { background: #f1f5f9; color: #475569; }
     </style>
 
     <div class="chat-fab">
@@ -347,6 +359,20 @@
             </svg>
           </button>
         </div>
+
+        {% if exec_enabled %}
+        <div class="exec-notice exec-notice-on">
+          <strong>▶ Run</strong> runs the code on this computer, with your permissions.
+          Only run code you have read. It is stopped after {{ exec_timeout }} seconds, and a few
+          checks refuse imports outside the data libraries, new connections, new programs and
+          file changes outside a temporary folder. Those checks are a brake, not a wall.
+        </div>
+        {% else %}
+        <div class="exec-notice exec-notice-off">
+          Code execution is <strong>off</strong>. The assistant can still explain and write code,
+          but nothing runs. See the README, "Code execution (optional)", to switch it on for a session.
+        </div>
+        {% endif %}
 
         <div class="chat-messages" id="chatMessages">
           <div class="msg bot">
