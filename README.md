@@ -59,7 +59,45 @@ ollama pull qwen3-coder
 
 Without Ollama, upload, analysis, charts and the PDF report still work. Only the chat panel errors.
 
-The code runner creates its own virtualenv at `~/.ml_analyzer_venv` on first use and installs pandas, NumPy, scikit-learn, matplotlib, seaborn, XGBoost, LightGBM and CatBoost into it, so the first **Run** takes a few minutes.
+The **Run** button is off by default. It executes Python on your machine, so it is a development tool rather than a service; see [Code execution](#code-execution-optional) below for what it does and how to switch it on. When it is off the assistant still answers and still writes code, it just does not run.
+
+## Code execution (optional)
+
+The chat panel can show a **Run** button under each Python block. Pressing it sends the code to `/api/execute/`, which runs it in a separate Python process so the result can be printed in the chat. That is convenient, and it is also the only part of this project that executes code.
+
+**It runs as you.** The snippet runs on your machine with your own permissions. If it wants to read a file you can read, it can. If it wants to change a file you can change, it can. Only press Run on code you have read and understand, and never on code from someone you do not trust. This is the single most important sentence in this section.
+
+**It is off by default.** With no configuration the endpoint answers `403` and the UI says so. To use it, start the app with the environment variable set, for one session:
+
+```
+:: Windows (cmd), before run.bat
+set ML_ANALYZER_ENABLE_CODE_EXEC=1
+
+# macOS / Linux
+export ML_ANALYZER_ENABLE_CODE_EXEC=1
+```
+
+`run.bat` and `run.sh` carry that line commented out, so uncommenting it is enough.
+
+**Only this page can call it.** The dashboard prints a random token into the page and stores it in the session; every Run request has to send it back. On top of that the endpoint checks the browser's `Origin`, `Referer` and `Sec-Fetch-Site` headers, and CORS only allows `http://127.0.0.1:8000` and `http://localhost:8000`. Another website cannot read the token, so a page you did not open cannot make your browser run code here. (If you serve the app on a different port, add that origin to `CORS_ALLOWED_ORIGINS` and `ML_EXECUTOR_ALLOWED_ORIGINS` in `backend/settings.py`.)
+
+**The imports are fixed.** `analyzer/executor_policy.py` holds the allowlist: pandas, NumPy, scikit-learn, scipy, matplotlib, seaborn and the maths/statistics standard-library modules. A snippet that imports anything else is refused before it runs, and nothing is ever installed on demand; the old code pip-installed whatever the snippet named, and that is gone. The modules a snippet asks for are imported in the child process before any check exists, so a library's own internals are not filtered; the allowlist only applies to the snippet's own `import` statements.
+
+**Brakes, not a wall.** Inside the child process there is a throw-away temp folder with a copy of the dataset, a small environment (`HOME` and `TMP` pointed at that folder, nothing inherited), a restricted builtins table (`open`, `eval`, `exec`, `__import__` are absent), a 20 second timeout (`ML_EXECUTOR_TIMEOUT_SECONDS`), CPU/memory/file-size limits on Linux and macOS, and an audit hook that refuses new sockets, new processes, native libraries and file changes outside the temp folder. Those checks catch ordinary mistakes: a stray `import os`, a `read_csv` from a URL, a write to the wrong path, a loop that never ends. They are Python-level checks in an ordinary process, and code written to get around them can. The tests in `analyzer/tests.py` include an attempt that got past the first version of these checks; it is kept there as a regression test and as a reminder of what this is. Treat the whole thing as a brake, not a boundary.
+
+**If you want real isolation, use a container.** This is optional; nothing here needs it, and the app works exactly as described above without it. Running the whole app inside a container puts the snippet behind the container's boundary instead of a Python-level check:
+
+```bash
+docker run --rm -it -p 127.0.0.1:8000:8000 -v "$PWD":/app -w /app \
+  -e ML_ANALYZER_ENABLE_CODE_EXEC=1 python:3.12-slim \
+  bash -c "pip install -r requirements.txt && python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+```
+
+Mount only the folder you want the app to see, because inside the container the snippet can reach everything the container can. On Windows this means Docker Desktop with WSL 2. A container or a VM is the only way to get a real boundary here; the Python checks above are not one.
+
+**What the assistant is told.** The chat prompt says the code does not run by itself, that `df` is already loaded, which imports are allowed, and that the code should work from `df` rather than reading files or opening connections, so the model writes code that fits.
+
+**Not verified on Windows.** Everything in this section was tested on Linux with Python 3.10 and the libraries listed in `requirements.txt`. The Windows-specific parts are the missing `resource` limits, the `creationflags` that hide the console window, and the font and `SYSTEMROOT` paths the read checks allow; they were written for Windows but not run on it.
 
 ## Stack
 
@@ -82,9 +120,9 @@ The code runner creates its own virtualenv at `~/.ml_analyzer_venv` on first use
 
 ## Limits
 
-- **Development server, not a deployment.** `DEBUG` is on, `ALLOWED_HOSTS` is empty, `CORS_ALLOW_ALL_ORIGINS` is true, the secret key is in the repo, and there is no authentication. The Logout button is decorative.
+- **Development server, not a deployment.** `DEBUG` is on, `ALLOWED_HOSTS` is empty, the secret key is in the repo, and there is no authentication. The Logout button is decorative. CORS is limited to the two localhost origins this app is served from.
 - **One user at a time.** The analysis context is a module level dict, so two browsers uploading at once would overwrite each other's dataset.
-- **`/api/execute/` runs arbitrary Python from the model on the host machine.** It is a local tool for a single trusted user, not something to expose.
+- **`/api/execute/` runs Python on the host machine as the user.** It is off by default, takes only allowlisted data libraries, answers only the page this app served, and is stopped after 20 seconds. The checks around it are brakes against mistakes, not a security boundary. See [Code execution](#code-execution-optional). Do not expose the app to a network.
 - **Heuristics, not guarantees.** The target is assumed to be the last column, classification is guessed from a count of unique values, and some dropped columns are matched by name, which suits the datasets this was built against.
 - **The scores are a baseline.** One 80/20 split, no cross-validation, no hyperparameter tuning, no class imbalance handling. A high number here means the pipeline ran, not that a model is ready for production.
 - **Small leaks and clamps.** Target encoding is computed on the whole dataset before the split, which leaks a little target information into the features. Negative R2 is clamped to 0 in the ranking and the UI.
