@@ -10,12 +10,14 @@ import pandas as pd
 import numpy as np
 import json
 import io
+import secrets
 import tempfile, os
 import requests as http_requests
 import subprocess
 import sys
 import shutil
-import venv
+
+from django.conf import settings
 
 from sklearn.ensemble import (
     RandomForestClassifier, RandomForestRegressor,
@@ -44,6 +46,7 @@ from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 from reportlab.lib.units import cm
+from . import executor_policy
 from reportlab.graphics.shapes import Drawing, Rect, String, Line
 
 
@@ -54,143 +57,19 @@ _analysis_context = {}
 
 
 # ============================================================
-# Persistent VENV — بيتعمل مرة واحدة وبيفضل للأبد
-# ============================================================
-# المسار الثابت للـ venv على الجهاز
-_VENV_DIR = os.path.join(os.path.expanduser('~'), '.ml_analyzer_venv')
-
-# المكتبات الأساسية اللي بتتثبت مرة واحدة
-_BASE_LIBS = [
-    'pandas', 'numpy', 'scikit-learn',
-    'matplotlib', 'seaborn',
-    'xgboost', 'lightgbm', 'catboost',
-]
-
-def _get_venv_python():
-    """يرجع الـ path بتاع python في الـ persistent venv"""
-    if sys.platform == 'win32':
-        return os.path.join(_VENV_DIR, 'Scripts', 'python.exe')
-    return os.path.join(_VENV_DIR, 'bin', 'python')
-
-def _get_venv_pip():
-    """يرجع الـ path بتاع pip في الـ persistent venv"""
-    if sys.platform == 'win32':
-        return os.path.join(_VENV_DIR, 'Scripts', 'pip.exe')
-    return os.path.join(_VENV_DIR, 'bin', 'pip')
-
-def _is_venv_ready():
-    """بيتحقق إن الـ venv موجود وفيه python"""
-    return os.path.exists(_get_venv_python())
-
-def _setup_venv():
-    """
-    بيعمل الـ venv لو مش موجود ويثبت الـ base libs.
-    بيتنفذ مرة واحدة بس في عمر التطبيق.
-    """
-    if _is_venv_ready():
-        return True, "Venv already exists"
-
-    try:
-        # عمل الـ venv
-        venv.create(_VENV_DIR, with_pip=True)
-
-        pip = _get_venv_pip()
-
-        # أول حاجة: upgrade pip نفسه
-        subprocess.run(
-            [pip, 'install', '--quiet', '--upgrade', 'pip'],
-            capture_output=True, timeout=120,
-            encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
-            errors='replace'
-        )
-
-        # تثبيت الـ base libs
-        result = subprocess.run(
-            [pip, 'install', '--quiet'] + _BASE_LIBS,
-            capture_output=True, timeout=600,
-            encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
-            errors='replace'
-        )
-
-        if result.returncode != 0:
-            return False, result.stderr[:500]
-
-        return True, "Venv created successfully"
-
-    except Exception as e:
-        return False, str(e)
-
-def _install_extra_libs(libs: list):
-    """
-    بيثبت مكتبات إضافية في الـ persistent venv.
-    بيتحقق الأول إن المكتبة مش متثبتة قبل كده.
-    """
-    if not libs:
-        return True, ""
-
-    pip = _get_venv_pip()
-    python = _get_venv_python()
-
-    # بيتحقق من المكتبات اللي محتاج تثبيتها فعلاً
-    libs_to_install = []
-    for lib in libs:
-        check = subprocess.run(
-            [python, '-c', f'import {lib.split("[")[0].replace("-","_")}'],
-            capture_output=True, timeout=10
-        )
-        if check.returncode != 0:
-            libs_to_install.append(lib)
-
-    if not libs_to_install:
-        return True, ""  # كل حاجة متثبتة
-
-    result = subprocess.run(
-        [pip, 'install', '--quiet'] + libs_to_install,
-        capture_output=True, timeout=300,
-        encoding='cp1256' if sys.platform == 'win32' else 'utf-8',
-        errors='replace'
-    )
-    if result.returncode != 0:
-        return False, result.stderr[:500]
-
-    return True, f"Installed: {', '.join(libs_to_install)}"
-
-def _extract_imports(code: str) -> list:
-    """
-    بيستخرج أسماء المكتبات من الكود اللي الـ user بعته.
-    مثلاً: 'from catboost import ...' → ['catboost']
-    """
-    import re
-    libs = set()
-    # import X or import X as Y
-    for m in re.findall(r'^import\s+([\w]+)', code, re.MULTILINE):
-        libs.add(m)
-    # from X import ...
-    for m in re.findall(r'^from\s+([\w]+)', code, re.MULTILINE):
-        libs.add(m)
-
-    # فلترة المكتبات الـ built-in اللي مش محتاج نثبتها
-    builtin = {
-        'os', 'sys', 'io', 'json', 're', 'math', 'time', 'datetime',
-        'collections', 'itertools', 'functools', 'pathlib', 'typing',
-        'warnings', 'random', 'copy', 'abc', 'enum', 'dataclasses',
-        'string', 'struct', 'threading', 'subprocess', 'shutil',
-        'tempfile', 'logging', 'unittest', 'pickle', 'csv', 'hashlib',
-        'base64', 'urllib', 'http', 'socket', 'ssl', 'email',
-        # المكتبات الأساسية اللي في الـ venv
-        'pandas', 'numpy', 'sklearn', 'matplotlib', 'seaborn',
-        'xgboost', 'lightgbm', 'catboost',
-        # حاجات تانية شائعة
-        'pd', 'np', 'plt', 'sns',
-    }
-    return [lib for lib in libs if lib not in builtin]
-
-
-# ============================================================
 # Dashboard View
 # ============================================================
 def dashboard(request):
-    return render(request, 'dashboard/index.html')
+    exec_enabled = _executor_enabled()
+    exec_token = ''
+    if exec_enabled:
+        exec_token = secrets.token_urlsafe(32)
+        request.session['exec_token'] = exec_token
+    return render(request, 'dashboard/index.html', {
+        'exec_enabled': exec_enabled,
+        'exec_token': exec_token,
+        'exec_timeout': _executor_timeout(),
+    })
 
 
 # ============================================================
@@ -809,14 +688,13 @@ You have the following context about the dataset:
 - Score: {ctx.get('accuracy') or ctx.get('r2_score', 'N/A')}%
 - Top features: {ctx.get('feature_importance', [])}
 
-If the user asks for Python code, write the complete code in a code block like this:
-```python
-# code here
-```
-The code will be executed automatically on the dataset.
-Available libraries (pre-installed, no need to pip install):
-pandas, numpy, scikit-learn, matplotlib, seaborn, xgboost, lightgbm, catboost.
-If you need any other library, just import it normally and it will be installed automatically."""
+If the user asks for Python code, put it in one ```python code block.
+Nothing runs by itself: the user sees a Run button, and the code only runs if he presses it.
+Rules for the code you write:
+- The dataset is already loaded as `df` (a pandas DataFrame). Work from `df`.
+- Allowed imports: pandas, numpy, scikit-learn, scipy, matplotlib, seaborn and the maths/statistics modules. Nothing is installed for you, so do not import anything else.
+- Write code that only works with `df` and what it builds itself. Do not read or write files, and do not try to open a connection.
+- Keep it short and use print() for the results: it is stopped after {_executor_timeout()} seconds."""
 
         messages = [{'role': 'system', 'content': system_prompt}]
         for h in history[-10:]:
@@ -842,99 +720,205 @@ If you need any other library, just import it normally and it will be installed 
 
 
 # ============================================================
-# Code Executor Endpoint — Persistent VENV
+# Code Execution — optional, off by default
 # ============================================================
+# It runs Python on this computer, as the user, so it is a development tool and
+# not a service:
+#  * off unless ML_ANALYZER_ENABLE_CODE_EXEC=1 is set (see README),
+#  * only the page this app served can call it (Origin + page token),
+#  * imports are limited to a list of data libraries (executor_policy),
+#  * nothing is installed on demand,
+#  * the snippet runs in a separate process with a temp folder, a timeout and
+#    the brakes in snippet_runner.py.
+# Those brakes catch mistakes. They are not a security boundary: the snippet
+# runs with the user's permissions, so only code he has read belongs here.
+_EXEC_DISABLED_MESSAGE = (
+    'Code execution is turned off. It runs Python on this computer, so it only '
+    'works in the opt-in development mode: stop the app, set the environment '
+    'variable ML_ANALYZER_ENABLE_CODE_EXEC=1, and start it again. '
+    'See the README section "Code execution (optional)".'
+)
+
+_MAX_OUTPUT_CHARS = 8000
+
+
+def _executor_enabled():
+    return bool(getattr(settings, 'ML_EXECUTOR_ENABLED', False))
+
+
+def _executor_timeout():
+    try:
+        value = int(getattr(settings, 'ML_EXECUTOR_TIMEOUT_SECONDS', 20))
+    except (TypeError, ValueError):
+        value = 20
+    return max(1, min(value, 120))
+
+
+def _allowed_origins():
+    origins = getattr(settings, 'ML_EXECUTOR_ALLOWED_ORIGINS', None)
+    if not origins:
+        origins = ['http://127.0.0.1:8000', 'http://localhost:8000']
+    return [str(origin).rstrip('/') for origin in origins]
+
+
+def _caller_problem(request):
+    """Why this request may not use the executor, or None when it may.
+
+    The endpoint exists for the page this app served and nothing else. Another
+    website can still make the browser POST here, so two things are checked:
+    the browser's own account of where the request came from (Origin, Referer,
+    Sec-Fetch-Site), and a random per-page token that lives in the session and
+    is printed into the page. Another site can do neither: it cannot read the
+    token, and it cannot send the headers of this origin.
+    """
+    origins = _allowed_origins()
+
+    origin = request.META.get('HTTP_ORIGIN')
+    if origin and origin.rstrip('/') not in origins:
+        return 'Refused: the request came from another website.'
+
+    fetch_site = request.META.get('HTTP_SEC_FETCH_SITE')
+    if fetch_site and fetch_site not in ('same-origin', 'none'):
+        return 'Refused: the request came from another website.'
+
+    referer = request.META.get('HTTP_REFERER')
+    if referer and not any(referer.startswith(item + '/') for item in origins):
+        return 'Refused: the request came from another website.'
+
+    expected = request.session.get('exec_token') if hasattr(request, 'session') else None
+    sent = request.META.get('HTTP_X_EXEC_TOKEN') or ''
+    if not expected or not sent or not secrets.compare_digest(str(sent), str(expected)):
+        return ('Refused: the page token is missing or has expired. '
+                'Reload the page and try again.')
+
+    return None
+
+
+def _snippet_env(workdir):
+    """A small environment: nothing from the shell that could leak a secret."""
+    keep = ('PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'LANG', 'LC_ALL')
+    env = {name: os.environ[name] for name in keep if name in os.environ}
+    env.update({
+        'PYTHONIOENCODING': 'utf-8',
+        'PYTHONUTF8': '1',
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'HOME': workdir,
+        'USERPROFILE': workdir,
+        'TMPDIR': workdir,
+        'TEMP': workdir,
+        'TMP': workdir,
+        'MPLBACKEND': 'Agg',
+        'MPLCONFIGDIR': workdir,
+    })
+    return env
+
+
+def _run_snippet(code, dataset_src):
+    """Run an already-validated snippet in a separate, guarded process."""
+    timeout = _executor_timeout()
+    workdir = tempfile.mkdtemp(prefix='ml_snippet_')
+    try:
+        with open(os.path.join(workdir, 'user_code.py'), 'w', encoding='utf-8') as handle:
+            handle.write(code)
+
+        dataset_name = ''
+        if dataset_src and os.path.exists(dataset_src):
+            dataset_name = 'dataset.csv'
+            shutil.copyfile(dataset_src, os.path.join(workdir, dataset_name))
+
+        with open(os.path.join(workdir, 'policy.json'), 'w', encoding='utf-8') as handle:
+            json.dump({
+                'allowed_imports': sorted(executor_policy.ALLOWED_IMPORTS),
+                'preload': executor_policy.collect_imports(code),
+                'timeout': timeout,
+            }, handle)
+
+        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'snippet_runner.py')
+        command = [sys.executable, '-I', '-B', runner, workdir, dataset_name]
+        extra = {}
+        if os.name == 'nt':
+            extra['creationflags'] = 0x08000000  # no console window
+
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=workdir,
+                env=_snippet_env(workdir),
+                capture_output=True,
+                timeout=timeout + 5,
+                encoding='utf-8',
+                errors='replace',
+                **extra
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                'output': '',
+                'error': f'Stopped: the code ran longer than {timeout} seconds.',
+                'warning': '',
+                'success': False,
+                'timed_out': True,
+            }
+
+        output = (completed.stdout or '').strip()
+        stderr = (completed.stderr or '').strip()
+        success = completed.returncode == 0
+
+        # Libraries write notices to stderr (threadpoolctl reporting OpenMP
+        # runtimes, joblib, matplotlib). A run that worked is not an error, so
+        # those go out as a note and never as a failure.
+        warning, error = '', stderr
+        if success:
+            warning, error = stderr, ''
+
+        if len(output) > _MAX_OUTPUT_CHARS:
+            output = output[:_MAX_OUTPUT_CHARS] + '\n... [output truncated]'
+        if len(error) > _MAX_OUTPUT_CHARS:
+            error = error[:_MAX_OUTPUT_CHARS] + '\n... [error truncated]'
+        if len(warning) > _MAX_OUTPUT_CHARS:
+            warning = warning[:_MAX_OUTPUT_CHARS] + '\n... [note truncated]'
+
+        return {
+            'output': output,
+            'error': error,
+            'warning': warning,
+            'success': success,
+            'timed_out': False,
+        }
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 @api_view(['POST'])
 def execute_code(request):
-    tmp_file_path = None
-    try:
-        body         = json.loads(request.body)
-        code         = body.get('code', '')
-        dataset_path = _analysis_context.get('dataset_path', '')
-
-        # -- 1. تأكد إن الـ persistent venv موجود ---------------
-        # لو مش موجود: بيتعمل مرة واحدة وبيفضل للأبد
-        # لو موجود: بنعدي عليه على طول
-        if not _is_venv_ready():
-            ok, msg = _setup_venv()
-            if not ok:
-                return Response({
-                    'output': '',
-                    'error': f'Failed to create environment:\n{msg}',
-                    'success': False
-                })
-
-        python_path = _get_venv_python()
-
-        # -- 2. استخراج وتثبيت أي مكتبات جديدة في الكود --------
-        # بيبص على الـ imports في الكود ويثبت اللي مش موجود
-        extra_libs = _extract_imports(code)
-        if extra_libs:
-            ok, msg = _install_extra_libs(extra_libs)
-            # مش بنوقف التنفيذ لو فشل — Python هيطلع error واضح
-
-        # -- 3. كتابة الكود في tmp file -------------------------
-        full_code = f"""# -*- coding: utf-8 -*-
-import pandas as pd
-import numpy as np
-import warnings
-warnings.filterwarnings('ignore')
-
-DATASET_PATH = r"{dataset_path}"
-try:
-    df = pd.read_csv(DATASET_PATH)
-    print(f"[OK] Dataset loaded: {{df.shape[0]}} rows x {{df.shape[1]}} cols")
-except Exception as e:
-    print(f"[WARN] Dataset not found: {{e}}")
-    df = None
-
-{code}
-"""
-        tmp_fd, tmp_file_path = tempfile.mkstemp(suffix='.py')
-        with os.fdopen(tmp_fd, 'w', encoding='utf-8') as f:
-            f.write(full_code)
-
-        # -- 4. تنفيذ الكود -------------------------------------
-        env = os.environ.copy()
-        env['PYTHONIOENCODING'] = 'utf-8'
-        env['PYTHONUTF8']       = '1'
-
-        result = subprocess.run(
-            [python_path, tmp_file_path],
-            capture_output=True,
-            timeout=300,   # 5 دقايق كافية لأن مفيش pip install هنا
-            encoding='utf-8',
-            errors='replace',
-            env=env
-        )
-
-        output  = result.stdout.strip()
-        error   = result.stderr.strip()
-        success = result.returncode == 0
-
-        # -- 5. تنظيف الـ tmp file فقط (الـ venv بيفضل) --------
-        if tmp_file_path and os.path.exists(tmp_file_path):
-            os.unlink(tmp_file_path)
-
-        # -- 6. حفظ الـ output في الـ context للـ PDF ----------
-        if success and output:
-            if 'chat_outputs' not in _analysis_context:
-                _analysis_context['chat_outputs'] = []
-            _analysis_context['chat_outputs'].append({
-                'code':   code[:300] + ('...' if len(code) > 300 else ''),
-                'output': output[:500],
-            })
-
-        return Response({'output': output, 'error': error, 'success': success})
-
-    except subprocess.TimeoutExpired:
-        if tmp_file_path and os.path.exists(tmp_file_path):
-            os.unlink(tmp_file_path)
+    if not _executor_enabled():
         return Response({
-            'error': 'Timeout: code took more than 5 minutes',
-            'success': False
-        }, status=408)
-    except Exception as e:
-        if tmp_file_path and os.path.exists(tmp_file_path):
-            os.unlink(tmp_file_path)
-        return Response({'error': str(e), 'success': False}, status=500)
+            'output': '',
+            'error': _EXEC_DISABLED_MESSAGE,
+            'success': False,
+            'disabled': True,
+        }, status=403)
+
+    problem = _caller_problem(request)
+    if problem:
+        return Response({'output': '', 'error': problem, 'success': False}, status=403)
+
+    try:
+        body = json.loads(request.body or '{}')
+    except (TypeError, ValueError):
+        return Response({'output': '', 'error': 'The request body is not valid JSON.',
+                         'success': False}, status=400)
+
+    code = body.get('code', '')
+    problem = executor_policy.validate_code(code)
+    if problem:
+        return Response({'output': '', 'error': problem, 'success': False}, status=400)
+
+    result = _run_snippet(code, _analysis_context.get('dataset_path', ''))
+
+    if result['success'] and result['output']:
+        _analysis_context.setdefault('chat_outputs', []).append({
+            'code':   code[:300] + ('...' if len(code) > 300 else ''),
+            'output': result['output'][:500],
+        })
+
+    return Response(result)
