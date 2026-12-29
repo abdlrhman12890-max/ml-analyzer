@@ -6,3 +6,5 @@ numpy
 scikit-learn
 reportlab
 requests
+gunicorn
+whitenoise
