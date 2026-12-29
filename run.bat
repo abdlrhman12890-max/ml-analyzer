@@ -3,6 +3,10 @@ setlocal
 cd /d "%~dp0"
 title Smart ML Dataset Analyzer
 
+:: The chat's "Run" button executes Python on this computer, so it is off
+:: by default. To allow it for this session, remove "::" from the next line:
+:: set ML_ANALYZER_ENABLE_CODE_EXEC=1
+
 set "PY=python"
 where python >nul 2>nul
 if errorlevel 1 set "PY=py -3"
