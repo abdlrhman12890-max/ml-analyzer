@@ -7,6 +7,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }, 400);
 });
 
+// === Code execution settings (the server decides; off by default) ===
+function execMeta(name) {
+  const el = document.querySelector(`meta[name="${name}"]`);
+  return el ? el.getAttribute('content') || '' : '';
+}
+const EXEC_ENABLED = execMeta('exec-enabled') === '1';
+const EXEC_TOKEN   = execMeta('exec-token');
+const EXEC_TIMEOUT = execMeta('exec-timeout') || '20';
+
 // === CSRF Token Helper ===
 function getCookie(name) {
   let cookieValue = null;
@@ -311,7 +320,8 @@ function showToast(msg) {
           <div class="code-header">
             <span>Python</span>
             <div class="code-actions">
-              <button class="run-code-btn" data-code="${raw}">▶ Run</button>
+              <button class="run-code-btn${EXEC_ENABLED ? '' : ' run-code-btn-off'}" data-code="${raw}"
+                      title="${EXEC_ENABLED ? 'Run this code on this computer (it runs with your permissions)' : 'Code execution is off'}">▶ Run</button>
               <button class="pdf-code-btn" data-code="${raw}">📄 PDF</button>
             </div>
           </div>
@@ -399,6 +409,12 @@ function showToast(msg) {
   async function runCode(encodedCode, btn) {
     const code      = decodeURIComponent(encodedCode);
     const outputDiv = btn.closest('.code-block').querySelector('.code-output');
+
+    if (!EXEC_ENABLED) {
+      showToast('⚠️ Code execution is off — see the README to enable it');
+      return;
+    }
+
     btn.textContent = '⏳ جاري الإعداد...'; btn.disabled = true;
     outputDiv.style.display = 'block';
     outputDiv.className     = 'code-output running';
@@ -407,14 +423,28 @@ function showToast(msg) {
     try {
       const resp   = await fetch('/api/execute/', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': getCookie('csrftoken'),
+          'X-Exec-Token': EXEC_TOKEN,
+        },
         body: JSON.stringify({ code }),
       });
       const result = await resp.json();
 
-      if (result.success) {
+      if (result.disabled) {
+        outputDiv.className   = 'code-output error';
+        outputDiv.textContent = result.error || 'Code execution is off.';
+        btn.textContent       = '▶ Run';
+      } else if (result.success) {
         outputDiv.className   = 'code-output success';
         outputDiv.textContent = result.output || '✅ تم التنفيذ بدون output';
+        if (result.warning) {
+          const note = document.createElement('div');
+          note.className = 'code-note';
+          note.textContent = 'ℹ️ ' + result.warning;
+          outputDiv.appendChild(note);
+        }
         btn.textContent       = '✅';
         window._chatOutputs.push({
           code:   code.slice(0, 300) + (code.length > 300 ? '...' : ''),
@@ -472,12 +502,16 @@ function showToast(msg) {
     .run-code-btn,.pdf-code-btn { background:#2563eb; color:white; border:none; border-radius:4px; padding:3px 10px; font-size:11px; cursor:pointer; transition:background 0.15s; }
     .pdf-code-btn       { background:#059669; }
     .run-code-btn:hover { background:#1d4ed8; }
+    .run-code-btn-off { background:#64748b; cursor:not-allowed; }
+    .run-code-btn-off:hover { background:#64748b; }
     .pdf-code-btn:hover { background:#047857; }
     .code-block pre { margin:0; padding:10px 12px; background:transparent; border-radius:0; }
     .code-output { display:none; padding:8px 12px; font-family:monospace; font-size:12px; white-space:pre-wrap; border-top:1px solid #1e293b; }
     .code-output.running { color:#94a3b8; }
     .code-output.success { color:#4ade80; background:#052e16; }
     .code-output.error   { color:#f87171; background:#1c0a0a; }
+    .code-note { margin-top:6px; padding-top:6px; border-top:1px solid #1e293b;
+                 color:#94a3b8; font-size:11px; white-space:pre-wrap; }
 
     .typing-bubble { display:flex; gap:4px; align-items:center; padding:4px 2px; }
     .typing-bubble span { width:7px; height:7px; border-radius:50%; background:#94a3b8; animation:typingBounce 1.2s infinite; display:inline-block; }
