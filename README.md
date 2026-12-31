@@ -2,6 +2,10 @@
 
 A Django web app that takes any CSV, works out whether the last column is a classification or regression target, runs a full preprocessing pipeline, trains and compares nine models, and returns the best one with feature importances, a confusion matrix, a ROC curve and a PDF report. A built-in chat assistant can also write analysis code against the uploaded dataset and run it on the spot.
 
+![The ML Analyzer dashboard after a finished analysis](dashboard.png)
+
+*The dashboard after analysing a CSV: the uploaded file, the data overview, the winning model with its accuracy, the preprocessing steps the app applied, and the feature importance, ROC and confusion matrix charts.*
+
 ## What it does
 
 1. **Upload a CSV.** The last column is treated as the target. Fewer than 15 distinct values counts as classification, otherwise regression.
